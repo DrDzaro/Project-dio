@@ -1,0 +1,1153 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Numerics;
+using System.Drawing;
+using System.Windows.Forms;
+using MathNet.Numerics;
+using MathNet.Numerics.IntegralTransforms;
+using ScottPlot.WinForms;
+
+namespace DashboardMonitoringGearbox
+{
+    public class DataSensor
+    {
+        public string Tipe { get; set; }
+        public double Frekuensi { get; set; }
+        public double Amplitudo { get; set; }
+        public double Offset { get; set; }
+        public double Noise { get; set; }
+        public double SetPoint { get; set; }
+        public double MaxWarn { get; set; }
+        public double NilaiSaatIni { get; set; }
+        public string Status { get; set; }
+    }
+
+    public class HistoriData
+    {
+        public double Waktu { get; set; }
+        public double Nilai { get; set; }
+        public double SetPoint { get; set; }
+    }
+
+    public class AnalisisMultiDomain
+    {
+        public static double[] DomainWaktu(double[] sinyal)
+        {
+            return sinyal;
+        }
+
+        public static double[] DomainFrekuensi(double[] sinyal, double fs = 5120.0)
+        {
+            int n = sinyal.Length;
+            Complex[] samples = new Complex[n];
+
+            for (int i = 0; i < n; i++)
+                samples[i] = new Complex(sinyal[i], 0);
+
+            Fourier.Forward(samples, FourierOptions.NoScaling);
+
+            double[] magnitude = new double[n / 2];
+            for (int i = 0; i < n / 2; i++)
+                magnitude[i] = samples[i].Magnitude * 2 / n;
+
+            return magnitude;
+        }
+
+        public static double[] DomainS(double[] fft, double fs = 5120.0)
+        {
+            int n = fft.Length;
+            double[] magnitudeS = new double[n];
+
+            double wn = 100.0;
+            double zeta = 0.7;
+
+            for (int k = 0; k < n; k++)
+            {
+                double f = (double)k * fs / (fft.Length * 2);
+                double w = 2 * Math.PI * f;
+
+                double numerator = wn * wn;
+                double denominator = Math.Sqrt(
+                    Math.Pow(wn * wn - w * w, 2) +
+                    Math.Pow(2 * zeta * wn * w, 2)
+                );
+
+                magnitudeS[k] = denominator > 0 ? (numerator / denominator) * fft[k] : 0;
+            }
+
+            return magnitudeS;
+        }
+
+        public static double[] DomainZ(double[] sinyal, double fs = 5120.0)
+        {
+            int n = sinyal.Length;
+            double[] magnitudeZ = new double[n / 2];
+
+            double a1 = -1.8;
+            double b0 = 0.5;
+            double b1 = 0.3;
+
+            double[] filtered = new double[n];
+            double y_prev = 0;
+
+            for (int i = 0; i < n; i++)
+            {
+                filtered[i] = b0 * sinyal[i] + b1 * (i > 0 ? sinyal[i - 1] : 0) - a1 * y_prev;
+                y_prev = filtered[i];
+            }
+
+            Complex[] samplesZ = new Complex[n];
+            for (int i = 0; i < n; i++)
+                samplesZ[i] = new Complex(filtered[i], 0);
+
+            Fourier.Forward(samplesZ, FourierOptions.NoScaling);
+
+            for (int i = 0; i < n / 2; i++)
+                magnitudeZ[i] = samplesZ[i].Magnitude * 2 / n;
+
+            return magnitudeZ;
+        }
+
+        public static double[] HitungFrekuensi(int n, double fs = 5120.0)
+        {
+            double[] freq = new double[n];
+            for (int i = 0; i < n; i++)
+                freq[i] = (double)i * fs / (n * 2);
+            return freq;
+        }
+
+        public static double[] ToDecibel(double[] magnitude)
+        {
+            return magnitude.Select(m => 20 * Math.Log10(Math.Max(m, 1e-10))).ToArray();
+        }
+    }
+
+    public class PemrosesanSensor
+    {
+        private Random random = new Random();
+
+        public DataSensor InisialisasiSensor(string tipe)
+        {
+            var sensor = new DataSensor { Tipe = tipe };
+
+            if (tipe == "vibrasi")
+            {
+                sensor.Frekuensi = 29.8;
+                sensor.Amplitudo = 1.0;
+                sensor.Offset = 0;
+                sensor.Noise = 0.1;
+                sensor.SetPoint = 2.5;
+                sensor.MaxWarn = 5.0;
+            }
+            else if (tipe == "suhu")
+            {
+                sensor.Frekuensi = 0.1;
+                sensor.Amplitudo = 2.0;
+                sensor.Offset = 45.0;
+                sensor.Noise = 0.5;
+                sensor.SetPoint = 70.0;
+                sensor.MaxWarn = 90.0;
+            }
+            else if (tipe == "rpm")
+            {
+                sensor.Frekuensi = 0.5;
+                sensor.Amplitudo = 15.0;
+                sensor.Offset = 1800.0;
+                sensor.Noise = 5.0;
+                sensor.SetPoint = 1800.0;
+                sensor.MaxWarn = 2000.0;
+            }
+            else if (tipe == "oil")
+            {
+                sensor.Frekuensi = 0.05;
+                sensor.Amplitudo = 2.0;
+                sensor.Offset = 10.0;
+                sensor.Noise = 0.2;
+                sensor.SetPoint = 15.0;
+                sensor.MaxWarn = 40.0;
+            }
+
+            return sensor;
+        }
+
+        public double HitungNilaiSensor(DataSensor sensor, double waktu)
+        {
+            double nilai = 0;
+
+            if (sensor.Tipe == "vibrasi")
+            {
+                nilai = sensor.Amplitudo * Math.Sin(2 * Math.PI * sensor.Frekuensi * waktu) +
+                        (random.NextDouble() - 0.5) * sensor.Noise;
+            }
+            else if (sensor.Tipe == "suhu")
+            {
+                nilai = sensor.Offset +
+                        sensor.Amplitudo * Math.Sin(2 * Math.PI * sensor.Frekuensi * waktu) +
+                        (random.NextDouble() - 0.5) * sensor.Noise +
+                        waktu * 0.001;
+            }
+            else if (sensor.Tipe == "rpm")
+            {
+                nilai = sensor.SetPoint +
+                        sensor.Amplitudo * Math.Sin(2 * Math.PI * sensor.Frekuensi * waktu) +
+                        (random.NextDouble() - 0.5) * sensor.Noise;
+            }
+            else if (sensor.Tipe == "oil")
+            {
+                nilai = sensor.Offset +
+                        sensor.Amplitudo * Math.Sin(2 * Math.PI * sensor.Frekuensi * waktu) +
+                        (waktu > 5 ? 5 : 0) +
+                        (random.NextDouble() - 0.5) * sensor.Noise;
+            }
+
+            return nilai;
+        }
+
+        public string HitungFungsiMatematika(DataSensor sensor)
+        {
+            if (sensor.Tipe == "vibrasi")
+                return string.Format("x(t) = {0} × sin(2π × {1} × t) + noise", sensor.Amplitudo, sensor.Frekuensi);
+            else if (sensor.Tipe == "suhu")
+                return string.Format("T(t) = {0}°C + {1} × sin(2π × {2} × t) + drift", sensor.Offset, sensor.Amplitudo, sensor.Frekuensi);
+            else if (sensor.Tipe == "rpm")
+                return string.Format("ω(t) = {0} + {1} × sin(2π × {2} × t) + noise", sensor.SetPoint, sensor.Amplitudo, sensor.Frekuensi);
+            else if (sensor.Tipe == "oil")
+                return string.Format("C(t) = {0} pF + {1} × sin(2π × {2} × t) [+ step]", sensor.Offset, sensor.Amplitudo, sensor.Frekuensi);
+            else
+                return "Fungsi tidak terdefinisi";
+        }
+
+        public string HitungStatus(double nilaiSaatIni, double setPoint, double maxWarn)
+        {
+            double deviasi = Math.Abs(nilaiSaatIni - setPoint);
+            if (deviasi > maxWarn * 0.3) return "KRITIS";
+            if (deviasi > maxWarn * 0.15) return "PERINGATAN";
+            return "NORMAL";
+        }
+
+        public string GetSatuan(string tipe)
+        {
+            if (tipe == "vibrasi") return "g";
+            else if (tipe == "suhu") return "°C";
+            else if (tipe == "rpm") return "RPM";
+            else if (tipe == "oil") return "pF";
+            else return "";
+        }
+    }
+
+    public class FormMonitoring : Form
+    {
+        private DataSensor sensorAktif;
+        private PemrosesanSensor prosesor;
+        private List<HistoriData> histori;
+
+        private Label lblStatus;
+        private Label lblNilaiSaatIni;
+        private Label lblFungsi;
+        private Label lblStatistik;
+        private NumericUpDown numFrekuensi;
+        private NumericUpDown numAmplitudo;
+        private NumericUpDown numOffset;
+        private NumericUpDown numNoise;
+        private NumericUpDown numSetPoint;
+        private NumericUpDown numDurasi;
+        private ComboBox comboSensor;
+        private Button btnGenerate;
+        private Button btnReset;
+        private FormsPlot formsPlotWaktu;
+        private FormsPlot formsPlotFrekuensi;
+        private FormsPlot formsPlotDomainS;
+        private FormsPlot formsPlotDomainZ;
+
+        public FormMonitoring()
+        {
+            InitializeComponent();
+            prosesor = new PemrosesanSensor();
+            histori = new List<HistoriData>();
+            sensorAktif = prosesor.InisialisasiSensor("vibrasi");
+            UpdateFungsiMatematika();
+        }
+
+        private void InitializeComponent()
+        {
+            this.Text = "Dashboard Monitoring Gearbox - Analisis 4 Domain (Statis)";
+            this.Size = new Size(1600, 1000);
+            this.StartPosition = FormStartPosition.CenterScreen;
+            this.BackColor = Color.FromArgb(15, 23, 42);
+            this.ForeColor = Color.White;
+
+            var tabControl = new TabControl { Dock = DockStyle.Fill };
+            tabControl.BackColor = Color.FromArgb(31, 41, 55);
+            tabControl.ForeColor = Color.White;
+
+            // ====== TAB 1: PENGATURAN ======
+            var tabPengaturan = new TabPage("Pengaturan Sensor");
+            tabPengaturan.BackColor = Color.FromArgb(31, 41, 55);
+            tabPengaturan.ForeColor = Color.White;
+
+            var panelKontrol = new Panel
+            {
+                Dock = DockStyle.Top,
+                Height = 240,
+                BackColor = Color.FromArgb(55, 65, 81),
+                AutoScroll = true
+            };
+
+            var lblSensorType = new Label
+            {
+                Text = "Jenis Sensor:",
+                Location = new Point(20, 10),
+                AutoSize = true,
+                ForeColor = Color.FromArgb(173, 216, 230)
+            };
+            panelKontrol.Controls.Add(lblSensorType);
+
+            comboSensor = new ComboBox
+            {
+                Location = new Point(20, 30),
+                Width = 150,
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                BackColor = Color.FromArgb(75, 85, 99),
+                ForeColor = Color.White
+            };
+            comboSensor.Items.AddRange(new object[] { "vibrasi", "suhu", "rpm", "oil" });
+            comboSensor.SelectedIndex = 0;
+            comboSensor.SelectedIndexChanged += ComboSensor_SelectedIndexChanged;
+            panelKontrol.Controls.Add(comboSensor);
+
+            int xPos = 180;
+            int spacing = 120;
+
+            // Frekuensi
+            var lblFreq = new Label { Text = "Frekuensi (Hz):", Location = new Point(xPos, 10), AutoSize = true, ForeColor = Color.FromArgb(173, 216, 230) };
+            panelKontrol.Controls.Add(lblFreq);
+            numFrekuensi = new NumericUpDown { Location = new Point(xPos, 30), Width = 100, DecimalPlaces = 2, Value = 29.8m, Minimum = 0.01m, Maximum = 1000m, BackColor = Color.FromArgb(75, 85, 99), ForeColor = Color.White };
+            numFrekuensi.ValueChanged += NumParameter_ValueChanged;
+            panelKontrol.Controls.Add(numFrekuensi);
+
+            xPos += spacing;
+
+            // Amplitudo
+            var lblAmp = new Label { Text = "Amplitudo:", Location = new Point(xPos, 10), AutoSize = true, ForeColor = Color.FromArgb(173, 216, 230) };
+            panelKontrol.Controls.Add(lblAmp);
+            numAmplitudo = new NumericUpDown { Location = new Point(xPos, 30), Width = 100, DecimalPlaces = 2, Value = 1m, Minimum = 0m, Maximum = 1000m, BackColor = Color.FromArgb(75, 85, 99), ForeColor = Color.White };
+            numAmplitudo.ValueChanged += NumParameter_ValueChanged;
+            panelKontrol.Controls.Add(numAmplitudo);
+
+            xPos += spacing;
+
+            // Offset
+            var lblOff = new Label { Text = "Offset:", Location = new Point(xPos, 10), AutoSize = true, ForeColor = Color.FromArgb(173, 216, 230) };
+            panelKontrol.Controls.Add(lblOff);
+            numOffset = new NumericUpDown { Location = new Point(xPos, 30), Width = 100, DecimalPlaces = 2, Value = 0m, Minimum = -1000m, Maximum = 10000m, BackColor = Color.FromArgb(75, 85, 99), ForeColor = Color.White };
+            numOffset.ValueChanged += NumParameter_ValueChanged;
+            panelKontrol.Controls.Add(numOffset);
+
+            xPos += spacing;
+
+            // Noise
+            var lblNoise = new Label { Text = "Noise Level:", Location = new Point(xPos, 10), AutoSize = true, ForeColor = Color.FromArgb(173, 216, 230) };
+            panelKontrol.Controls.Add(lblNoise);
+            numNoise = new NumericUpDown { Location = new Point(xPos, 30), Width = 100, DecimalPlaces = 3, Value = 0.1m, Minimum = 0m, Maximum = 100m, BackColor = Color.FromArgb(75, 85, 99), ForeColor = Color.White };
+            numNoise.ValueChanged += NumParameter_ValueChanged;
+            panelKontrol.Controls.Add(numNoise);
+
+            xPos += spacing;
+
+            // Set Point
+            var lblSetPoint = new Label { Text = "Set Point:", Location = new Point(xPos, 10), AutoSize = true, ForeColor = Color.FromArgb(173, 216, 230) };
+            panelKontrol.Controls.Add(lblSetPoint);
+            numSetPoint = new NumericUpDown { Location = new Point(xPos, 30), Width = 100, DecimalPlaces = 2, Value = 2.5m, Minimum = -1000m, Maximum = 10000m, BackColor = Color.FromArgb(75, 85, 99), ForeColor = Color.White };
+            numSetPoint.ValueChanged += NumSetPoint_ValueChanged;
+            panelKontrol.Controls.Add(numSetPoint);
+
+            xPos += spacing;
+
+            // Durasi Simulasi
+            var lblDurasi = new Label { Text = "Durasi (detik):", Location = new Point(xPos, 10), AutoSize = true, ForeColor = Color.FromArgb(173, 216, 230) };
+            panelKontrol.Controls.Add(lblDurasi);
+            numDurasi = new NumericUpDown { Location = new Point(xPos, 30), Width = 100, DecimalPlaces = 0, Value = 10m, Minimum = 1m, Maximum = 60m, BackColor = Color.FromArgb(75, 85, 99), ForeColor = Color.White };
+            panelKontrol.Controls.Add(numDurasi);
+
+            // Tombol Generate dan Reset
+            btnGenerate = new Button
+            {
+                Text = "🔄 Generate Data",
+                Location = new Point(20, 70),
+                Size = new Size(150, 35),
+                BackColor = Color.FromArgb(34, 197, 94),
+                ForeColor = Color.White,
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("Arial", 10f, FontStyle.Bold),
+                Cursor = Cursors.Hand
+            };
+            btnGenerate.FlatAppearance.BorderSize = 0;
+            btnGenerate.Click += BtnGenerate_Click;
+            panelKontrol.Controls.Add(btnGenerate);
+
+            btnReset = new Button
+            {
+                Text = "🔄 Reset",
+                Location = new Point(180, 70),
+                Size = new Size(100, 35),
+                BackColor = Color.FromArgb(239, 68, 68),
+                ForeColor = Color.White,
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("Arial", 9f, FontStyle.Bold),
+                Cursor = Cursors.Hand
+            };
+            btnReset.FlatAppearance.BorderSize = 0;
+            btnReset.Click += BtnReset_Click;
+            panelKontrol.Controls.Add(btnReset);
+
+            // Status dan Info
+            lblStatus = new Label { Location = new Point(20, 120), AutoSize = true, Text = "Status: -", Font = new Font("Arial", 11f, FontStyle.Bold), ForeColor = Color.Gray };
+            panelKontrol.Controls.Add(lblStatus);
+
+            lblNilaiSaatIni = new Label { Location = new Point(20, 150), AutoSize = true, Text = "Nilai: -", ForeColor = Color.White };
+            panelKontrol.Controls.Add(lblNilaiSaatIni);
+
+            lblFungsi = new Label { Location = new Point(20, 180), AutoSize = true, Text = "Fungsi: x(t) = 1 × sin(2π × 29.8 × t)", Font = new Font("Courier New", 9f), ForeColor = Color.FromArgb(0, 255, 255), MaximumSize = new Size(1400, 20) };
+            panelKontrol.Controls.Add(lblFungsi);
+
+            lblStatistik = new Label { Location = new Point(20, 210), AutoSize = true, Text = "Statistik: -", ForeColor = Color.FromArgb(173, 216, 230), MaximumSize = new Size(1400, 20) };
+            panelKontrol.Controls.Add(lblStatistik);
+
+            tabPengaturan.Controls.Add(panelKontrol);
+
+            // ====== TAB 2: ANALISIS 4 DOMAIN (LAYOUT GRID) ======
+            var tabAnalisis = new TabPage("Analisis 4 Domain");
+            tabAnalisis.BackColor = Color.FromArgb(31, 41, 55);
+
+            var tableLayout = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                RowCount = 2,
+                ColumnCount = 2,
+                CellBorderStyle = TableLayoutPanelCellBorderStyle.Single,
+                BackColor = Color.FromArgb(31, 41, 55)
+            };
+
+            tableLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 50f));
+            tableLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 50f));
+            tableLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
+            tableLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
+
+            // Baris 1, Kolom 1 - Domain Waktu
+            formsPlotWaktu = new FormsPlot { Dock = DockStyle.Fill };
+            formsPlotWaktu.Plot.Title("Domain Waktu - Sinyal Asli");
+            formsPlotWaktu.Plot.Add.Text("Klik 'Generate Data' untuk memulai", 0.5, 0.5);
+            tableLayout.Controls.Add(formsPlotWaktu, 0, 0);
+
+            // Baris 1, Kolom 2 - Domain Frekuensi
+            formsPlotFrekuensi = new FormsPlot { Dock = DockStyle.Fill };
+            formsPlotFrekuensi.Plot.Title("Domain Frekuensi - FFT");
+            formsPlotFrekuensi.Plot.Add.Text("Klik 'Generate Data' untuk memulai", 0.5, 0.5);
+            tableLayout.Controls.Add(formsPlotFrekuensi, 1, 0);
+
+            // Baris 2, Kolom 1 - Domain-S
+            formsPlotDomainS = new FormsPlot { Dock = DockStyle.Fill };
+            formsPlotDomainS.Plot.Title("Domain-S (Laplace)");
+            formsPlotDomainS.Plot.Add.Text("Klik 'Generate Data' untuk memulai", 0.5, 0.5);
+            tableLayout.Controls.Add(formsPlotDomainS, 0, 1);
+
+            // Baris 2, Kolom 2 - Domain-Z
+            formsPlotDomainZ = new FormsPlot { Dock = DockStyle.Fill };
+            formsPlotDomainZ.Plot.Title("Domain-Z (Digital)");
+            formsPlotDomainZ.Plot.Add.Text("Klik 'Generate Data' untuk memulai", 0.5, 0.5);
+            tableLayout.Controls.Add(formsPlotDomainZ, 1, 1);
+
+            tabAnalisis.Controls.Add(tableLayout);
+
+            tabControl.TabPages.Add(tabPengaturan);
+            tabControl.TabPages.Add(tabAnalisis);
+
+            this.Controls.Add(tabControl);
+        }
+
+        private void ComboSensor_SelectedIndexChanged(object sender, EventArgs e)
+        {
+            string tipe = comboSensor.SelectedItem.ToString();
+            sensorAktif = prosesor.InisialisasiSensor(tipe);
+
+            numFrekuensi.Value = (decimal)sensorAktif.Frekuensi;
+            numAmplitudo.Value = (decimal)sensorAktif.Amplitudo;
+            numOffset.Value = (decimal)sensorAktif.Offset;
+            numNoise.Value = (decimal)sensorAktif.Noise;
+            numSetPoint.Value = (decimal)sensorAktif.SetPoint;
+
+            UpdateFungsiMatematika();
+            ResetDisplay();
+        }
+
+        private void NumParameter_ValueChanged(object sender, EventArgs e)
+        {
+            sensorAktif.Frekuensi = (double)numFrekuensi.Value;
+            sensorAktif.Amplitudo = (double)numAmplitudo.Value;
+            sensorAktif.Offset = (double)numOffset.Value;
+            sensorAktif.Noise = (double)numNoise.Value;
+            UpdateFungsiMatematika();
+        }
+
+        private void NumSetPoint_ValueChanged(object sender, EventArgs e)
+        {
+            sensorAktif.SetPoint = (double)numSetPoint.Value;
+        }
+
+        private void UpdateFungsiMatematika()
+        {
+            lblFungsi.Text = "Fungsi: " + prosesor.HitungFungsiMatematika(sensorAktif);
+        }
+
+        private void BtnGenerate_Click(object sender, EventArgs e)
+        {
+            btnGenerate.Enabled = false;
+            btnGenerate.Text = "⏳ Generating...";
+            Application.DoEvents();
+
+            try
+            {
+                GenerateDataStatis();
+                UpdateGrafikMultiDomain();
+                btnGenerate.Text = "✓ Generate Data";
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show("Error: " + ex.Message, "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                btnGenerate.Text = "🔄 Generate Data";
+            }
+            finally
+            {
+                btnGenerate.Enabled = true;
+            }
+        }
+
+        private void BtnReset_Click(object sender, EventArgs e)
+        {
+            ResetDisplay();
+        }
+
+        private void ResetDisplay()
+        {
+            histori.Clear();
+            lblStatus.Text = "Status: -";
+            lblStatus.ForeColor = Color.Gray;
+            lblNilaiSaatIni.Text = "Nilai: -";
+            lblStatistik.Text = "Statistik: -";
+
+            formsPlotWaktu.Plot.Clear();
+            formsPlotWaktu.Plot.Title("Domain Waktu - Sinyal Asli");
+            formsPlotWaktu.Plot.Add.Text("Klik 'Generate Data' untuk memulai", 0.5, 0.5);
+            formsPlotWaktu.Refresh();
+
+            formsPlotFrekuensi.Plot.Clear();
+            formsPlotFrekuensi.Plot.Title("Domain Frekuensi - FFT");
+            formsPlotFrekuensi.Plot.Add.Text("Klik 'Generate Data' untuk memulai", 0.5, 0.5);
+            formsPlotFrekuensi.Refresh();
+
+            formsPlotDomainS.Plot.Clear();
+            formsPlotDomainS.Plot.Title("Domain-S (Laplace)");
+            formsPlotDomainS.Plot.Add.Text("Klik 'Generate Data' untuk memulai", 0.5, 0.5);
+            formsPlotDomainS.Refresh();
+
+            formsPlotDomainZ.Plot.Clear();
+            formsPlotDomainZ.Plot.Title("Domain-Z (Digital)");
+            formsPlotDomainZ.Plot.Add.Text("Klik 'Generate Data' untuk memulai", 0.5, 0.5);
+            formsPlotDomainZ.Refresh();
+        }
+
+        private void GenerateDataStatis()
+        {
+            histori.Clear();
+            double durasi = (double)numDurasi.Value;
+            double dt = 0.002; // Sampling time 2ms
+            int jumlahSample = (int)(durasi / dt);
+
+            for (int i = 0; i < jumlahSample; i++)
+            {
+                double waktu = i * dt;
+                double nilai = prosesor.HitungNilaiSensor(sensorAktif, waktu);
+
+                histori.Add(new HistoriData
+                {
+                    Waktu = waktu,
+                    Nilai = nilai,
+                    SetPoint = sensorAktif.SetPoint
+                });
+            }
+
+            // Hitung statistik
+            if (histori.Count > 0)
+            {
+                double[] nilaiArray = histori.Select(h => h.Nilai).ToArray();
+                double mean = nilaiArray.Average();
+                double std = Math.Sqrt(nilaiArray.Select(x => Math.Pow(x - mean, 2)).Average());
+                double min = nilaiArray.Min();
+                double max = nilaiArray.Max();
+
+                sensorAktif.NilaiSaatIni = mean;
+                sensorAktif.Status = prosesor.HitungStatus(mean, sensorAktif.SetPoint, sensorAktif.MaxWarn);
+
+                string satuan = prosesor.GetSatuan(sensorAktif.Tipe);
+                lblStatus.Text = string.Format("Status: {0}", sensorAktif.Status);
+                lblStatus.ForeColor = sensorAktif.Status == "NORMAL" ? Color.FromArgb(50, 205, 50) :
+                                       sensorAktif.Status == "PERINGATAN" ? Color.FromArgb(255, 255, 0) : Color.FromArgb(255, 0, 0);
+
+                lblNilaiSaatIni.Text = string.Format("Nilai Rata-rata: {0:F3} {1} | Set Point: {2:F2}", mean, satuan, sensorAktif.SetPoint);
+                lblStatistik.Text = string.Format("Statistik: Min={0:F2}, Max={1:F2}, Std Dev={2:F2}, Samples={3}", min, max, std, histori.Count);
+            }
+        }
+
+        private void UpdateGrafikMultiDomain()
+        {
+            if (histori.Count < 2) return;
+
+            double[] waktuArr = histori.Select(h => h.Waktu).ToArray();
+            double[] nilaiArr = histori.Select(h => h.Nilai).ToArray();
+
+            // DOMAIN WAKTU
+            formsPlotWaktu.Plot.Clear();
+            formsPlotWaktu.Plot.Add.Scatter<double, double>(waktuArr, nilaiArr, color: ScottPlot.Color.FromHtml("#32CD32"));
+            formsPlotWaktu.Plot.XLabel("Waktu (s)");
+            formsPlotWaktu.Plot.YLabel(prosesor.GetSatuan(sensorAktif.Tipe));
+            formsPlotWaktu.Refresh();
+
+            // DOMAIN FREKUENSI (FFT)
+            double[] fft = AnalisisMultiDomain.DomainFrekuensi(nilaiArr);
+            double[] freqArr = AnalisisMultiDomain.HitungFrekuensi(fft.Length);
+
+            formsPlotFrekuensi.Plot.Clear();
+            formsPlotFrekuensi.Plot.Add.Scatter<double, double>(freqArr, fft, color: ScottPlot.Color.FromHtml("#32CD32"));
+            formsPlotFrekuensi.Plot.XLabel("Frekuensi (Hz)");
+            formsPlotFrekuensi.Plot.YLabel("Magnitudo");
+            formsPlotFrekuensi.Plot.Axes.SetLimits(0, 500, 0, null);
+            formsPlotFrekuensi.Refresh();
+
+            // DOMAIN-S (LAPLACE)
+            double[] domainS = AnalisisMultiDomain.DomainS(fft);
+            double[] domainS_dB = AnalisisMultiDomain.ToDecibel(domainS);
+
+            formsPlotDomainS.Plot.Clear();
+            formsPlotDomainS.Plot.Add.Scatter<double, double>(freqArr, domainS_dB, color: ScottPlot.Color.FromHtml("#32CD32"));
+            formsPlotDomainS.Plot.XLabel("Frekuensi (Hz)");
+            formsPlotDomainS.Plot.YLabel("Magnitude (dB)");
+            formsPlotDomainS.Plot.Axes.SetLimits(0, 500, null, null);
+            formsPlotDomainS.Refresh();
+
+            // DOMAIN-Z (DIGITAL)
+            double[] domainZ = AnalisisMultiDomain.DomainZ(nilaiArr);
+            double[] domainZ_freq = AnalisisMultiDomain.HitungFrekuensi(domainZ.Length);
+
+            formsPlotDomainZ.Plot.Clear();
+            formsPlotDomainZ.Plot.Add.Scatter<double, double>(domainZ_freq, domainZ, color: ScottPlot.Color.FromHtml("#32CD32"));
+            formsPlotDomainZ.Plot.XLabel("Frekuensi Digital (Hz)");
+            formsPlotDomainZ.Plot.YLabel("Magnitudo (IIR Filter Response)");
+            formsPlotDomainZ.Plot.Axes.SetLimits(0, 500, 0, null);
+            formsPlotDomainZ.Refresh();
+        }
+
+        [STAThread]
+        static void Main()
+        {
+            Application.EnableVisualStyles();
+            Application.Run(new FormMonitoring());
+        }
+    }
+}
+(YANG UDAH JADI DAN BISA RUNNING)
+
+
+.
+(KODE BARU DARI GEMINI PRO TAPI ADA ERROR YANG TERLAMPIR)
+The class FormMonitoring can be designed, but is not the first class in the file.  Visual Studio requires that designers use the first class in the file.  Move the class code so that it is the first class in the file and try loading the designer again.
+Argument 1: cannot convert from 'string' to 'System.Drawing.FontFamily'
+Argument 1: cannot convert from 'string' to 'System.Drawing.FontFamily'
+Argument 1: cannot convert from 'string' to 'System.Drawing.FontFamily'
+Argument 1: cannot convert from 'string' to 'System.Drawing.FontFamily'
+'Label' is an ambiguous reference between 'System.Windows.Forms.Label' and 'ScottPlot.Label'
+'Color' is an ambiguous reference between 'System.Drawing.Color' and 'ScottPlot.Color'
+'Color' is an ambiguous reference between 'System.Drawing.Color' and 'ScottPlot.Color'
+'Orientation' is an ambiguous reference between 'System.Windows.Forms.Orientation' and 'ScottPlot.Orientation'
+'Color' is an ambiguous reference between 'System.Drawing.Color' and 'ScottPlot.Color'
+'Label' is an ambiguous reference between 'System.Windows.Forms.Label' and 'ScottPlot.Label'
+'FontStyle' is an ambiguous reference between 'System.Drawing.FontStyle' and 'ScottPlot.FontStyle'
+'Color' is an ambiguous reference between 'System.Drawing.Color' and 'ScottPlot.Color'
+'Color' is an ambiguous reference between 'System.Drawing.Color' and 'ScottPlot.Color'
+'Color' is an ambiguous reference between 'System.Drawing.Color' and 'ScottPlot.Color'
+'Color' is an ambiguous reference between 'System.Drawing.Color' and 'ScottPlot.Color'
+'Color' is an ambiguous reference between 'System.Drawing.Color' and 'ScottPlot.Color'
+'FontStyle' is an ambiguous reference between 'System.Drawing.FontStyle' and 'ScottPlot.FontStyle'
+'Color' is an ambiguous reference between 'System.Drawing.Color' and 'ScottPlot.Color'
+'Color' is an ambiguous reference between 'System.Drawing.Color' and 'ScottPlot.Color'
+'FontStyle' is an ambiguous reference between 'System.Drawing.FontStyle' and 'ScottPlot.FontStyle'
+'Color' is an ambiguous reference between 'System.Drawing.Color' and 'ScottPlot.Color'
+'Label' is an ambiguous reference between 'System.Windows.Forms.Label' and 'ScottPlot.Label'
+'FontStyle' is an ambiguous reference between 'System.Drawing.FontStyle' and 'ScottPlot.FontStyle'
+'Color' is an ambiguous reference between 'System.Drawing.Color' and 'ScottPlot.Color'
+'Label' is an ambiguous reference between 'System.Windows.Forms.Label' and 'ScottPlot.Label'
+'Color' is an ambiguous reference between 'System.Drawing.Color' and 'ScottPlot.Color'
+'Label' is an ambiguous reference between 'System.Windows.Forms.Label' and 'ScottPlot.Label'
+'Color' is an ambiguous reference between 'System.Drawing.Color' and 'ScottPlot.Color'
+'Label' is an ambiguous reference between 'System.Windows.Forms.Label' and 'ScottPlot.Label'
+'Color' is an ambiguous reference between 'System.Drawing.Color' and 'ScottPlot.Color'
+'Color' is an ambiguous reference between 'System.Drawing.Color' and 'ScottPlot.Color'
+'Label' is an ambiguous reference between 'System.Windows.Forms.Label' and 'ScottPlot.Label'
+'Label' is an ambiguous reference between 'System.Windows.Forms.Label' and 'ScottPlot.Label'
+'Color' is an ambiguous reference between 'System.Drawing.Color' and 'ScottPlot.Color'
+'Color' is an ambiguous reference between 'System.Drawing.Color' and 'ScottPlot.Color'
+'Color' is an ambiguous reference between 'System.Drawing.Color' and 'ScottPlot.Color'
+'Color' is an ambiguous reference between 'System.Drawing.Color' and 'ScottPlot.Color'
+'Color' is an ambiguous reference between 'System.Drawing.Color' and 'ScottPlot.Color'
+'Color' is an ambiguous reference between 'System.Drawing.Color' and 'ScottPlot.Color'
+
+
+KODINGANNYA
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Numerics;
+using System.Drawing;
+using System.Windows.Forms;
+using MathNet.Numerics;
+using MathNet.Numerics.IntegralTransforms;
+using MathNet.Numerics.Statistics; // Added for statistics
+using ScottPlot.WinForms;
+using ScottPlot;
+
+namespace WindTurbineDashboard // Ensure this matches your project namespace
+{
+    // --- MAIN FORM CLASS (MUST BE FIRST FOR DESIGNER TO WORK) ---
+    public partial class Form1 : Form
+    {
+        private DataSensor sensorAktif;
+        private PemrosesanSensor prosesor;
+        private List<HistoriData> histori;
+
+        // UI Controls
+        private Label lblStatus, lblNilaiSaatIni, lblFungsi, lblStatistik;
+        private NumericUpDown numFrekuensi, numAmplitudo, numOffset, numNoise, numSetPoint, numDurasi;
+        private ComboBox comboSensor;
+        private Button btnGenerate, btnReset;
+        private FormsPlot formsPlotWaktu, formsPlotFrekuensi, formsPlotDomainS, formsPlotDomainZ;
+
+        public Form1()
+        {
+            InitializeComponentCustom(); // Initialize UI manually
+            prosesor = new PemrosesanSensor();
+            histori = new List<HistoriData>();
+
+            // Default sensor
+            sensorAktif = prosesor.InisialisasiSensor("vibrasi");
+            UpdateFungsiMatematika();
+        }
+
+        private void InitializeComponentCustom()
+        {
+            this.Text = "Dashboard Monitoring Gearbox - Analisis 4 Domain";
+            this.Size = new Size(1400, 900);
+            this.BackColor = Color.FromArgb(15, 23, 42); // Modern dark background
+            this.ForeColor = Color.White;
+
+            // Main Layout: Split Container
+            var splitContainer = new SplitContainer { Dock = DockStyle.Fill, Orientation = Orientation.Vertical, SplitterWidth = 5, SplitterDistance = 350 };
+            splitContainer.Panel1.BackColor = Color.FromArgb(30, 41, 59);
+            this.Controls.Add(splitContainer);
+
+            // --- CONTROL PANEL (LEFT) ---
+            var panelKontrol = new FlowLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(20), FlowDirection = FlowDirection.TopDown, AutoScroll = true, WrapContents = false };
+            splitContainer.Panel1.Controls.Add(panelKontrol);
+
+            // Title
+            var lblTitle = new Label { Text = "PENGATURAN SENSOR", Font = new Font("Segoe UI", 14, FontStyle.Bold), ForeColor = Color.Cyan, AutoSize = true, Margin = new Padding(0, 0, 0, 20) };
+            panelKontrol.Controls.Add(lblTitle);
+
+            // Sensor Dropdown
+            panelKontrol.Controls.Add(CreateLabel("Pilih Sensor:"));
+            comboSensor = new ComboBox { Width = 280, DropDownStyle = ComboBoxStyle.DropDownList, BackColor = Color.FromArgb(51, 65, 85), ForeColor = Color.White, FlatStyle = FlatStyle.Flat, Font = new Font("Segoe UI", 10) };
+            comboSensor.Items.AddRange(new object[] { "vibrasi", "suhu", "rpm", "oil" });
+            comboSensor.SelectedIndex = 0;
+            comboSensor.SelectedIndexChanged += ComboSensor_SelectedIndexChanged;
+            panelKontrol.Controls.Add(comboSensor);
+
+            // Parameters
+            panelKontrol.Controls.Add(CreateSpacer(15));
+            panelKontrol.Controls.Add(CreateLabel("Frekuensi (Hz):"));
+            numFrekuensi = CreateNumericInput(29.8M, 0, 1000);
+            panelKontrol.Controls.Add(numFrekuensi);
+
+            panelKontrol.Controls.Add(CreateLabel("Amplitudo:"));
+            numAmplitudo = CreateNumericInput(1, 0, 1000);
+            panelKontrol.Controls.Add(numAmplitudo);
+
+            panelKontrol.Controls.Add(CreateLabel("Offset / Bias:"));
+            numOffset = CreateNumericInput(0, -1000, 1000);
+            panelKontrol.Controls.Add(numOffset);
+
+            panelKontrol.Controls.Add(CreateLabel("Tingkat Noise:"));
+            numNoise = CreateNumericInput(0.1M, 0, 100);
+            panelKontrol.Controls.Add(numNoise);
+
+            panelKontrol.Controls.Add(CreateSpacer(15));
+            panelKontrol.Controls.Add(CreateLabel("Set Point (Target):"));
+            numSetPoint = CreateNumericInput(2.5M, 0, 1000);
+            panelKontrol.Controls.Add(numSetPoint);
+
+            panelKontrol.Controls.Add(CreateLabel("Durasi Simulasi (detik):"));
+            numDurasi = CreateNumericInput(10, 1, 60);
+            panelKontrol.Controls.Add(numDurasi);
+
+            // Action Buttons
+            panelKontrol.Controls.Add(CreateSpacer(20));
+            btnGenerate = new Button { Text = "GENERATE DATA & ANALISIS", Width = 280, Height = 45, BackColor = Color.FromArgb(34, 197, 94), ForeColor = Color.White, FlatStyle = FlatStyle.Flat, Font = new Font("Segoe UI", 10, FontStyle.Bold), Cursor = Cursors.Hand };
+            btnGenerate.FlatAppearance.BorderSize = 0;
+            btnGenerate.Click += BtnGenerate_Click;
+            panelKontrol.Controls.Add(btnGenerate);
+
+            btnReset = new Button { Text = "RESET", Width = 280, Height = 35, BackColor = Color.FromArgb(239, 68, 68), ForeColor = Color.White, FlatStyle = FlatStyle.Flat, Font = new Font("Segoe UI", 9, FontStyle.Bold), Cursor = Cursors.Hand, Margin = new Padding(0, 10, 0, 0) };
+            btnReset.FlatAppearance.BorderSize = 0;
+            btnReset.Click += BtnReset_Click;
+            panelKontrol.Controls.Add(btnReset);
+
+            // Status Panel
+            panelKontrol.Controls.Add(CreateSpacer(20));
+            var groupStatus = new GroupBox { Text = "Status Sistem", ForeColor = Color.Silver, Width = 280, Height = 180, Font = new Font("Segoe UI", 9) };
+
+            lblStatus = new Label { Text = "NORMAL", Location = new Point(15, 25), AutoSize = true, Font = new Font("Segoe UI", 12, FontStyle.Bold), ForeColor = Color.Lime };
+            lblNilaiSaatIni = new Label { Text = "Nilai: -", Location = new Point(15, 55), AutoSize = true, ForeColor = Color.White };
+            lblStatistik = new Label { Text = "Stats: -", Location = new Point(15, 80), AutoSize = true, ForeColor = Color.Gray, MaximumSize = new Size(250, 0) };
+            lblFungsi = new Label { Text = "f(x) = ...", Location = new Point(15, 130), AutoSize = true, ForeColor = Color.Cyan, Font = new Font("Consolas", 8) };
+
+            groupStatus.Controls.Add(lblStatus); groupStatus.Controls.Add(lblNilaiSaatIni); groupStatus.Controls.Add(lblStatistik); groupStatus.Controls.Add(lblFungsi);
+            panelKontrol.Controls.Add(groupStatus);
+
+            // --- GRAPH PANEL (RIGHT - 4 DOMAINS) ---
+            var tableLayout = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 2, ColumnCount = 2, BackColor = Color.FromArgb(15, 23, 42) };
+            tableLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
+            tableLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
+            tableLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+            tableLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+            splitContainer.Panel2.Controls.Add(tableLayout);
+
+            // Initialize Plots with correct styling
+            formsPlotWaktu = CreateStyledPlot("1. DOMAIN WAKTU (Sinyal Asli)", "Waktu (detik)", "Amplitudo");
+            tableLayout.Controls.Add(formsPlotWaktu, 0, 0);
+
+            formsPlotFrekuensi = CreateStyledPlot("2. DOMAIN FREKUENSI (FFT Spectrum)", "Frekuensi (Hz)", "Magnitudo");
+            tableLayout.Controls.Add(formsPlotFrekuensi, 1, 0);
+
+            formsPlotDomainS = CreateStyledPlot("3. DOMAIN-S (Respons Sistem/Laplace)", "Frekuensi (Hz)", "Gain (dB)");
+            tableLayout.Controls.Add(formsPlotDomainS, 0, 1);
+
+            formsPlotDomainZ = CreateStyledPlot("4. DOMAIN-Z (Digital Filter Response)", "Frekuensi Digital (Hz)", "Magnitudo");
+            tableLayout.Controls.Add(formsPlotDomainZ, 1, 1);
+        }
+
+        // Helpers for UI Creation
+        private Label CreateLabel(string text) => new Label { Text = text, AutoSize = true, ForeColor = Color.LightGray, Margin = new Padding(0, 10, 0, 5) };
+        private Panel CreateSpacer(int height) => new Panel { Height = height, Width = 10 };
+
+        private NumericUpDown CreateNumericInput(decimal val, decimal min, decimal max)
+        {
+            var nud = new NumericUpDown { Value = val, Minimum = min, Maximum = max, DecimalPlaces = 2, Width = 280, BackColor = Color.FromArgb(51, 65, 85), ForeColor = Color.White, BorderStyle = BorderStyle.FixedSingle };
+            nud.ValueChanged += (s, e) => UpdateParameterValues();
+            return nud;
+        }
+
+        // FIX: Updated for ScottPlot 5 Syntax
+        private FormsPlot CreateStyledPlot(string title, string xlabel, string ylabel)
+        {
+            var plot = new FormsPlot { Dock = DockStyle.Fill, Margin = new Padding(5) };
+
+            // Set background colors using ScottPlot.Color
+            plot.Plot.FigureBackground.Color = ScottPlot.Color.FromHex("#0F172A"); // Dark background
+            plot.Plot.DataBackground.Color = ScottPlot.Color.FromHex("#0F172A");
+
+            // Set grid colors
+            plot.Plot.Grid.MajorLineColor = ScottPlot.Color.FromHex("#334155");
+
+            // Set axis colors (ticks and labels)
+            plot.Plot.Axes.Color(ScottPlot.Color.FromHex("#E2E8F0")); // Light text
+
+            // Set Title and Labels
+            plot.Plot.Title(title);
+            plot.Plot.XLabel(xlabel);
+            plot.Plot.YLabel(ylabel);
+
+            return plot;
+        }
+
+        // --- INTERACTION LOGIC ---
+
+        private void UpdateParameterValues()
+        {
+            sensorAktif.Frekuensi = (double)numFrekuensi.Value;
+            sensorAktif.Amplitudo = (double)numAmplitudo.Value;
+            sensorAktif.Offset = (double)numOffset.Value;
+            sensorAktif.Noise = (double)numNoise.Value;
+            sensorAktif.SetPoint = (double)numSetPoint.Value;
+            UpdateFungsiMatematika();
+        }
+
+        private void ComboSensor_SelectedIndexChanged(object sender, EventArgs e)
+        {
+            string tipe = comboSensor.SelectedItem.ToString();
+            sensorAktif = prosesor.InisialisasiSensor(tipe);
+
+            numFrekuensi.Value = (decimal)sensorAktif.Frekuensi;
+            numAmplitudo.Value = (decimal)sensorAktif.Amplitudo;
+            numOffset.Value = (decimal)sensorAktif.Offset;
+            numNoise.Value = (decimal)sensorAktif.Noise;
+            numSetPoint.Value = (decimal)sensorAktif.SetPoint;
+
+            UpdateFungsiMatematika();
+            histori.Clear();
+            ResetGrafik();
+        }
+
+        private void UpdateFungsiMatematika()
+        {
+            lblFungsi.Text = prosesor.HitungFungsiMatematika(sensorAktif);
+        }
+
+        private void BtnGenerate_Click(object sender, EventArgs e)
+        {
+            btnGenerate.Enabled = false;
+            btnGenerate.Text = "PROCESSING...";
+            Cursor = Cursors.WaitCursor;
+
+            try
+            {
+                GenerateDataDanUpdateGrafik();
+            }
+            finally
+            {
+                btnGenerate.Enabled = true;
+                btnGenerate.Text = "GENERATE DATA & ANALISIS";
+                Cursor = Cursors.Default;
+            }
+        }
+
+        private void BtnReset_Click(object sender, EventArgs e)
+        {
+            histori.Clear();
+            ResetGrafik();
+            lblStatus.Text = "-";
+            lblNilaiSaatIni.Text = "Nilai: -";
+            lblStatistik.Text = "Stats: -";
+        }
+
+        private void ResetGrafik()
+        {
+            formsPlotWaktu.Plot.Clear(); formsPlotWaktu.Refresh();
+            formsPlotFrekuensi.Plot.Clear(); formsPlotFrekuensi.Refresh();
+            formsPlotDomainS.Plot.Clear(); formsPlotDomainS.Refresh();
+            formsPlotDomainZ.Plot.Clear(); formsPlotDomainZ.Refresh();
+        }
+
+        private void GenerateDataDanUpdateGrafik()
+        {
+            histori.Clear();
+            double durasi = (double)numDurasi.Value;
+            double dt = 1.0 / 5120.0;
+            int jumlahSample = (int)(durasi / dt);
+
+            for (int i = 0; i < jumlahSample; i++)
+            {
+                double waktu = i * dt;
+                double nilai = prosesor.HitungNilaiSensor(sensorAktif, waktu);
+                histori.Add(new HistoriData { Waktu = waktu, Nilai = nilai, SetPoint = sensorAktif.SetPoint });
+            }
+
+            if (histori.Count == 0) return;
+
+            double[] waktuArr = histori.Select(h => h.Waktu).ToArray();
+            double[] nilaiArr = histori.Select(h => h.Nilai).ToArray();
+
+            double mean = nilaiArr.Average();
+            double std = MathNet.Numerics.Statistics.Statistics.StandardDeviation(nilaiArr);
+            lblNilaiSaatIni.Text = $"Rata-rata: {mean:F2} {prosesor.GetSatuan(sensorAktif.Tipe)}";
+            lblStatistik.Text = $"Min: {nilaiArr.Min():F1} | Max: {nilaiArr.Max():F1} | StdDev: {std:F2}";
+
+            string status = prosesor.HitungStatus(mean, sensorAktif.SetPoint, sensorAktif.MaxWarn);
+            lblStatus.Text = status;
+            lblStatus.ForeColor = status == "NORMAL" ? Color.Lime : (status == "PERINGATAN" ? Color.Yellow : Color.Red);
+
+            // 1. Time Domain Plot
+            formsPlotWaktu.Plot.Clear();
+            var sig = formsPlotWaktu.Plot.Add.Signal(nilaiArr, 5120);
+            sig.Color = ScottPlot.Color.FromHex("#32CD32"); // Lime green
+            formsPlotWaktu.Plot.Title($"Sinyal {sensorAktif.Tipe.ToUpper()} (Time Domain)");
+            formsPlotWaktu.Plot.Axes.AutoScale();
+            formsPlotWaktu.Refresh();
+
+            // 2. Frequency Domain Plot (FFT)
+            double[] fft = AnalisisMultiDomain.DomainFrekuensi(nilaiArr);
+            double[] freqArr = AnalisisMultiDomain.HitungFrekuensi(fft.Length);
+
+            formsPlotFrekuensi.Plot.Clear();
+            var plotFft = formsPlotFrekuensi.Plot.Add.Scatter(freqArr, fft);
+            plotFft.Color = ScottPlot.Color.FromHex("#00FFFF"); // Cyan
+            formsPlotFrekuensi.Plot.Axes.SetLimitsX(0, 500);
+            formsPlotFrekuensi.Refresh();
+
+            // 3. S-Domain Plot
+            double[] domainS = AnalisisMultiDomain.DomainS(fft);
+            double[] domainS_dB = AnalisisMultiDomain.ToDecibel(domainS);
+
+            formsPlotDomainS.Plot.Clear();
+            var plotS = formsPlotDomainS.Plot.Add.Scatter(freqArr, domainS_dB);
+            plotS.Color = ScottPlot.Color.FromHex("#FF00FF"); // Magenta
+            formsPlotDomainS.Plot.Axes.SetLimitsX(0, 500);
+            formsPlotDomainS.Refresh();
+
+            // 4. Z-Domain Plot
+            double[] domainZ = AnalisisMultiDomain.DomainZ(nilaiArr);
+            double[] domainZ_freq = AnalisisMultiDomain.HitungFrekuensi(domainZ.Length);
+
+            formsPlotDomainZ.Plot.Clear();
+            var plotZ = formsPlotDomainZ.Plot.Add.Scatter(domainZ_freq, domainZ);
+            plotZ.Color = ScottPlot.Color.FromHex("#FFA500"); // Orange
+            formsPlotDomainZ.Plot.Axes.SetLimitsX(0, 500);
+            formsPlotDomainZ.Refresh();
+        }
+    }
+
+    // --- HELPER CLASSES (Moved to bottom) ---
+
+    public class DataSensor
+    {
+        public string Tipe { get; set; }
+        public double Frekuensi { get; set; }
+        public double Amplitudo { get; set; }
+        public double Offset { get; set; }
+        public double Noise { get; set; }
+        public double SetPoint { get; set; }
+        public double MaxWarn { get; set; }
+        public double NilaiSaatIni { get; set; }
+        public string Status { get; set; }
+    }
+
+    public class HistoriData
+    {
+        public double Waktu { get; set; }
+        public double Nilai { get; set; }
+        public double SetPoint { get; set; }
+    }
+
+    public class AnalisisMultiDomain
+    {
+        public static double[] DomainWaktu(double[] sinyal) => sinyal;
+
+        public static double[] DomainFrekuensi(double[] sinyal, double fs = 5120.0)
+        {
+            int n = sinyal.Length;
+            Complex[] samples = new Complex[n];
+            for (int i = 0; i < n; i++) samples[i] = new Complex(sinyal[i], 0);
+            Fourier.Forward(samples, FourierOptions.NoScaling);
+            double[] magnitude = new double[n / 2];
+            for (int i = 0; i < n / 2; i++) magnitude[i] = samples[i].Magnitude * 2 / n;
+            return magnitude;
+        }
+
+        public static double[] DomainS(double[] fft, double fs = 5120.0)
+        {
+            int n = fft.Length;
+            double[] magnitudeS = new double[n];
+            double wn = 100.0;
+            double zeta = 0.7;
+
+            for (int k = 0; k < n; k++)
+            {
+                double f = (double)k * fs / (fft.Length * 2);
+                double w = 2 * Math.PI * f;
+                double numerator = wn * wn;
+                double denominator = Math.Sqrt(Math.Pow(wn * wn - w * w, 2) + Math.Pow(2 * zeta * wn * w, 2));
+                magnitudeS[k] = denominator > 0 ? (numerator / denominator) * fft[k] : 0;
+            }
+            return magnitudeS;
+        }
+
+        public static double[] DomainZ(double[] sinyal, double fs = 5120.0)
+        {
+            int n = sinyal.Length;
+            double a1 = -0.8, b0 = 0.1, b1 = 0.1;
+            double[] filtered = new double[n];
+            double y_prev = 0;
+
+            for (int i = 0; i < n; i++)
+            {
+                filtered[i] = b0 * sinyal[i] + b1 * (i > 0 ? sinyal[i - 1] : 0) - a1 * y_prev;
+                y_prev = filtered[i];
+            }
+
+            Complex[] samplesZ = new Complex[n];
+            for (int i = 0; i < n; i++) samplesZ[i] = new Complex(filtered[i], 0);
+            Fourier.Forward(samplesZ, FourierOptions.NoScaling);
+
+            double[] magnitudeZ = new double[n / 2];
+            for (int i = 0; i < n / 2; i++) magnitudeZ[i] = samplesZ[i].Magnitude * 2 / n;
+            return magnitudeZ;
+        }
+
+        public static double[] HitungFrekuensi(int n, double fs = 5120.0)
+        {
+            double[] freq = new double[n];
+            for (int i = 0; i < n; i++) freq[i] = (double)i * fs / (n * 2);
+            return freq;
+        }
+
+        public static double[] ToDecibel(double[] magnitude) => magnitude.Select(m => 20 * Math.Log10(Math.Max(m, 1e-10))).ToArray();
+    }
+
+    public class PemrosesanSensor
+    {
+        private Random random = new Random();
+
+        public DataSensor InisialisasiSensor(string tipe)
+        {
+            var sensor = new DataSensor { Tipe = tipe };
+            if (tipe == "vibrasi") { sensor.Frekuensi = 29.8; sensor.Amplitudo = 1.0; sensor.Offset = 0; sensor.Noise = 0.1; sensor.SetPoint = 2.5; sensor.MaxWarn = 5.0; }
+            else if (tipe == "suhu") { sensor.Frekuensi = 0.1; sensor.Amplitudo = 2.0; sensor.Offset = 45.0; sensor.Noise = 0.5; sensor.SetPoint = 70.0; sensor.MaxWarn = 90.0; }
+            else if (tipe == "rpm") { sensor.Frekuensi = 0.5; sensor.Amplitudo = 15.0; sensor.Offset = 1800.0; sensor.Noise = 5.0; sensor.SetPoint = 1800.0; sensor.MaxWarn = 2000.0; }
+            else if (tipe == "oil") { sensor.Frekuensi = 0.05; sensor.Amplitudo = 2.0; sensor.Offset = 10.0; sensor.Noise = 0.2; sensor.SetPoint = 15.0; sensor.MaxWarn = 40.0; }
+            return sensor;
+        }
+
+        public double HitungNilaiSensor(DataSensor sensor, double waktu)
+        {
+            double nilai = 0;
+            if (sensor.Tipe == "vibrasi") nilai = sensor.Amplitudo * Math.Sin(2 * Math.PI * sensor.Frekuensi * waktu) + (random.NextDouble() - 0.5) * sensor.Noise;
+            else if (sensor.Tipe == "suhu") nilai = sensor.Offset + sensor.Amplitudo * Math.Sin(2 * Math.PI * sensor.Frekuensi * waktu) + (random.NextDouble() - 0.5) * sensor.Noise + waktu * 0.001;
+            else if (sensor.Tipe == "rpm") nilai = sensor.SetPoint + sensor.Amplitudo * Math.Sin(2 * Math.PI * sensor.Frekuensi * waktu) + (random.NextDouble() - 0.5) * sensor.Noise;
+            else if (sensor.Tipe == "oil") nilai = sensor.Offset + sensor.Amplitudo * Math.Sin(2 * Math.PI * sensor.Frekuensi * waktu) + (waktu > 5 ? 5 : 0) + (random.NextDouble() - 0.5) * sensor.Noise;
+            return nilai;
+        }
+
+        public string HitungFungsiMatematika(DataSensor sensor)
+        {
+            if (sensor.Tipe == "vibrasi") return string.Format("x(t) = {0} × sin(2π × {1} × t) + noise", sensor.Amplitudo, sensor.Frekuensi);
+            else if (sensor.Tipe == "suhu") return string.Format("T(t) = {0}°C + {1} × sin(2π × {2} × t) + drift", sensor.Offset, sensor.Amplitudo, sensor.Frekuensi);
+            else if (sensor.Tipe == "rpm") return string.Format("ω(t) = {0} + {1} × sin(2π × {2} × t) + noise", sensor.SetPoint, sensor.Amplitudo, sensor.Frekuensi);
+            else if (sensor.Tipe == "oil") return string.Format("C(t) = {0} pF + {1} × sin(2π × {2} × t) [+ step]", sensor.Offset, sensor.Amplitudo, sensor.Frekuensi);
+            else return "Fungsi tidak terdefinisi";
+        }
+
+        public string HitungStatus(double nilaiSaatIni, double setPoint, double maxWarn)
+        {
+            double deviasi = Math.Abs(nilaiSaatIni - setPoint);
+            if (deviasi > maxWarn * 0.3) return "KRITIS";
+            if (deviasi > maxWarn * 0.15) return "PERINGATAN";
+            return "NORMAL";
+        }
+
+        public string GetSatuan(string tipe)
+        {
+            if (tipe == "vibrasi") return "g";
+            else if (tipe == "suhu") return "°C";
+            else if (tipe == "rpm") return "RPM";
+            else if (tipe == "oil") return "pF";
+            else return "";
+        }
+    }
+}
